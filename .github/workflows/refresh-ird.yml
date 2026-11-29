@@ -7,6 +7,12 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  REFRESH_BRANCH: bot/ird-refresh
+  GH_TOKEN: ${{ github.token }}
 
 concurrency:
   group: refresh-ird
@@ -18,6 +24,21 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Continue an open refresh PR or start from main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          open=$(gh pr list --head "$REFRESH_BRANCH" --base main --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then
+            # Metadata curated on the open PR must survive the next weekly run.
+            git checkout -B "$REFRESH_BRANCH" "origin/$REFRESH_BRANCH"
+            git merge --no-edit origin/main
+          else
+            git checkout -B "$REFRESH_BRANCH"
+          fi
 
       - uses: actions/setup-python@v6
         with:
@@ -83,11 +104,43 @@ jobs:
           open("README.md", "w").write(s)
           EOF
 
-      - name: Commit and push
-        if: steps.diff.outputs.changed == 'true'
+      - name: Commit, push, and open or update the PR
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data README.md
-          git commit -m "chore(ird): refresh corpus with new IRD documents"
-          git push
+          if [ "${{ steps.diff.outputs.changed }}" = "true" ]; then
+            git add data README.md
+            git commit -m "chore(ird): refresh corpus with new IRD documents"
+          fi
+          open=$(gh pr list --head "$REFRESH_BRANCH" --base main --state open --json number --jq 'length')
+          if [ "$open" = "0" ] && [ "${{ steps.diff.outputs.changed }}" != "true" ]; then
+            exit 0
+          fi
+          if [ "$open" != "0" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$REFRESH_BRANCH")" ]; then
+            exit 0
+          fi
+          git push --force-with-lease origin "$REFRESH_BRANCH"
+
+          pending=$(python3 scripts/build_index.py --pending)
+          documents=$(git diff --name-only --diff-filter=AM origin/main...HEAD -- 'data/ird/*.pdf' 'data/ird/*.PDF' | sed 's/^/- /')
+          {
+            echo "## New or changed documents"
+            echo
+            echo "${documents:-- none}"
+            echo
+            echo "## Metadata pending"
+            echo
+            echo "${pending:-- none}"
+            echo
+            echo "## Before merging"
+            echo
+            echo "- Fill each pending entry in \`data/ird/circulars/metadata.json\` from the PDF, then set \`reviewed\` and \`reviewed_sha256\` (AGENTS.md, Corpus maintenance step 5)."
+            echo "- Run \`python3 scripts/build_index.py\` and push to this branch."
+          } > "$RUNNER_TEMP/body.md"
+
+          if [ "$open" = "0" ]; then
+            gh pr create --base main --head "$REFRESH_BRANCH" \
+              --title "chore(ird): refresh corpus with new IRD documents" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr edit "$REFRESH_BRANCH" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          # Pushes made with the workflow token do not start pull_request workflows.
+          gh workflow run checks.yml --ref "$REFRESH_BRANCH"

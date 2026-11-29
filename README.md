@@ -56,7 +56,9 @@ python3 scripts/download_ird_individual_forms.py
 ```
 
 A GitHub Actions workflow (`.github/workflows/refresh-ird.yml`) runs this refresh
-weekly and commits only when IRD publishes new or changed documents.
+weekly. When IRD publishes new or changed documents it opens a pull request from
+`bot/ird-refresh` that lists the circulars whose metadata is still pending
+(`python3 scripts/build_index.py --pending`).
 
 After a refresh, inspect each manifest for failed downloads and update the source
 inventory if IRD changed the page structure or published a new assessment-year pack.

@@ -162,8 +162,17 @@ def _doc_links(relative: str, source_url: str) -> tuple[str, str, str]:
     return _link("text", text), _link("pdf", relative), _link("source", source_url)
 
 
+def _is_pending(item: dict, manifest_sha: str | None) -> bool:
+    return not item.get("reviewed") or not manifest_sha or item.get("reviewed_sha256") != manifest_sha
+
+
+def pending_circulars(circulars: dict, metadata: dict) -> list[dict]:
+    return [e for e in circulars.get("entries", [])
+            if _is_pending(metadata.get(e["local_path"], {}), e.get("sha256"))]
+
+
 def _status(item: dict, by_path: dict, manifest_sha: str | None) -> str:
-    if not item.get("reviewed") or not manifest_sha or item.get("reviewed_sha256") != manifest_sha:
+    if _is_pending(item, manifest_sha):
         return "metadata pending"
     revised_by = item.get("revised_by") or []
     if revised_by:
@@ -248,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-root", type=Path, default=Path("data/ird"))
     parser.add_argument("--check", action="store_true", help="fail if metadata.json or INDEX.md would change")
+    parser.add_argument("--pending", action="store_true",
+                        help="list circulars whose metadata is pending review, as markdown; writes nothing")
     args = parser.parse_args(argv)
 
     root: Path = args.data_root
@@ -257,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
     index_path = root / "INDEX.md"
 
     metadata = sync_metadata(circulars, _load(metadata_path, {}))
+    if args.pending:
+        for entry in pending_circulars(circulars, metadata):
+            print(f"- {_cell(entry.get('title', ''))}: `circulars/{entry['local_path']}`")
+        return 0
     errors = validate_metadata(metadata, circulars)
     for error in errors:
         print(f"INVALID {error}")
