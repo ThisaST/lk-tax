@@ -266,6 +266,27 @@ class MainTests(unittest.TestCase):
                 index.write_text(index.read_text(encoding="utf-8") + "\nedit\n", encoding="utf-8")
                 self.assertEqual(build_index.main(args + ["--check"]), 1)
 
+    def test_pending_lists_only_unreviewed_or_replaced_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "circulars").mkdir()
+            (root / "forms" / "individual").mkdir(parents=True)
+            (root / "circulars" / "manifest.json").write_text(
+                json.dumps(manifest(entry("a.pdf", "New | one"), entry("b.pdf", "Done"), entry("c.pdf", "Replaced"))),
+                encoding="utf-8")
+            (root / "circulars" / "metadata.json").write_text(json.dumps({
+                "b.pdf": meta(reviewed=True, reviewed_sha256="sha-b.pdf"),
+                "c.pdf": meta(reviewed=True, reviewed_sha256="old"),
+            }), encoding="utf-8")
+            before = (root / "circulars" / "metadata.json").read_text(encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(build_index.main(["--data-root", str(root), "--pending"]), 0)
+            self.assertEqual(out.getvalue().splitlines(),
+                             ["- New \\| one: `circulars/a.pdf`", "- Replaced: `circulars/c.pdf`"])
+            self.assertEqual((root / "circulars" / "metadata.json").read_text(encoding="utf-8"), before)
+            self.assertFalse((root / "INDEX.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
